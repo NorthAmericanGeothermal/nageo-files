@@ -953,17 +953,35 @@ async function previewFile(file) {
 async function downloadFile(file) {
   toast("⬇️ Downloading…");
   try {
+    // First choice: a short-lived signed link that tells the browser to save the
+    // file straight from storage — works inside the Hub's embedded view and
+    // doesn't depend on a temporary in-memory file (which browsers can cancel).
+    const signed = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(file.storage_path, 120, { download: file.name });
+    if (!signed.error && signed.data && signed.data.signedUrl) {
+      triggerBrowserDownload(signed.data.signedUrl, file.name);
+      return;
+    }
+    // Fallback: fetch the bytes and save them locally.
     const { data, error } = await sb.storage.from(STORAGE_BUCKET).download(file.storage_path);
     if (error) throw error;
     const url = URL.createObjectURL(data);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = file.name;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload(url, file.name);
+    setTimeout(() => URL.revokeObjectURL(url), 60000); // don't free it until the browser has had time to save it
   } catch (e) {
-    toast("❌ Download failed: " + e.message, "err");
+    toast("❌ Download failed: " + (e.message || e), "err");
   }
+}
+// Real click on a link that's actually in the page (some browsers ignore a
+// click on a link that was never added to the document).
+function triggerBrowserDownload(href, name) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name || "";
+  a.rel = "noopener";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => a.remove(), 1000);
 }
 // ── RENAME ──
 async function doRename() {
@@ -1183,12 +1201,9 @@ async function bulkDownloadSelected() {
     pct.textContent = "100%";
     label.textContent = "Download ready!";
     const url = URL.createObjectURL(zipBlob);
-    const a = document.createElement("a");
-    a.href = url;
     const zipName = (items.length === 1 ? items[0].data.name : (currentCustomer?.name || "files")).replace(/[^a-z0-9]+/gi, "_");
-    a.download = `${zipName}.zip`;
-    a.click();
-    URL.revokeObjectURL(url);
+    triggerBrowserDownload(url, `${zipName}.zip`);
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     toast(`✅ Downloaded ${allFiles.length} file${allFiles.length > 1 ? 's' : ''}`, "ok");
   } catch (e) {
     toast("❌ Download failed: " + e.message, "err");
