@@ -156,17 +156,20 @@ function wireEvents() {
   // Context menu actions
   document.getElementById("ctxOpen").addEventListener("click", () => {
     if (!ctxTarget) return;
+    const tgt = ctxTarget; // closeCtx() clears ctxTarget, so grab it first
     closeCtx();
-    if (ctxTarget.type === "folder") openFolder(ctxTarget.data);
-    else previewFile(ctxTarget.data);
+    if (tgt.type === "folder") openFolder(tgt.data);
+    else previewFile(tgt.data);
   });
   document.getElementById("ctxPreview").addEventListener("click", () => {
     if (!ctxTarget || ctxTarget.type !== "file") return;
-    closeCtx(); previewFile(ctxTarget.data);
+    const tgt = ctxTarget;
+    closeCtx(); previewFile(tgt.data);
   });
   document.getElementById("ctxDownload").addEventListener("click", () => {
     if (!ctxTarget || ctxTarget.type !== "file") return;
-    closeCtx(); downloadFile(ctxTarget.data);
+    const tgt = ctxTarget;
+    closeCtx(); downloadFile(tgt.data);
   });
   document.getElementById("ctxRename").addEventListener("click", () => {
     if (!ctxTarget) return;
@@ -953,20 +956,20 @@ async function previewFile(file) {
 async function downloadFile(file) {
   toast("⬇️ Downloading…");
   try {
-    // First choice: a short-lived signed link that tells the browser to save the
-    // file straight from storage — works inside the Hub's embedded view and
-    // doesn't depend on a temporary in-memory file (which browsers can cancel).
-    const signed = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(file.storage_path, 120, { download: file.name });
-    if (!signed.error && signed.data && signed.data.signedUrl) {
-      triggerBrowserDownload(signed.data.signedUrl, file.name);
+    // First choice: fetch the bytes and save them under the file's exact name
+    // (a same-site blob link always honors the name; a link to another server
+    // can have its name overridden).
+    const { data, error } = await sb.storage.from(STORAGE_BUCKET).download(file.storage_path);
+    if (!error && data) {
+      const url = URL.createObjectURL(data);
+      triggerBrowserDownload(url, file.name);
+      setTimeout(() => URL.revokeObjectURL(url), 60000); // don't free it until the browser has had time to save it
       return;
     }
-    // Fallback: fetch the bytes and save them locally.
-    const { data, error } = await sb.storage.from(STORAGE_BUCKET).download(file.storage_path);
-    if (error) throw error;
-    const url = URL.createObjectURL(data);
-    triggerBrowserDownload(url, file.name);
-    setTimeout(() => URL.revokeObjectURL(url), 60000); // don't free it until the browser has had time to save it
+    // Fallback: a short-lived signed link that tells the browser which name to use.
+    const signed = await sb.storage.from(STORAGE_BUCKET).createSignedUrl(file.storage_path, 120, { download: file.name });
+    if (signed.error || !signed.data || !signed.data.signedUrl) throw (error || signed.error || new Error("Could not read the file."));
+    triggerBrowserDownload(signed.data.signedUrl, file.name);
   } catch (e) {
     toast("❌ Download failed: " + (e.message || e), "err");
   }
