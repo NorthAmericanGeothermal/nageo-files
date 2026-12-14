@@ -875,6 +875,34 @@ function randId() {
   if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
   return "f" + Date.now().toString(36) + Math.random().toString(36).slice(2);
 }
+const LARGE_FILE_BYTES = 6 * 1024 * 1024;
+// Resumable (chunked) upload to Supabase Storage using the TUS protocol.
+function uploadLargeFile(storagePath, file, onProgress) {
+  return new Promise((resolve, reject) => {
+    const projectRef = SUPABASE_URL.replace(/^https:\/\//, "").split(".")[0];
+    const upload = new tus.Upload(file, {
+      endpoint: `https://${projectRef}.storage.supabase.co/storage/v1/upload/resumable`,
+      retryDelays: [0, 3000, 5000, 10000, 20000],
+      headers: { authorization: "Bearer " + SUPABASE_KEY, apikey: SUPABASE_KEY, "x-upsert": "false" },
+      uploadDataDuringCreation: true,
+      removeFingerprintOnSuccess: true,
+      metadata: {
+        bucketName: STORAGE_BUCKET,
+        objectName: storagePath,
+        contentType: file.type || "application/octet-stream",
+        cacheControl: "3600",
+      },
+      chunkSize: 6 * 1024 * 1024, // Supabase requires exactly 6 MB pieces
+      onError: (err) => reject(err),
+      onProgress: (sent, total) => onProgress(total ? sent / total : 0),
+      onSuccess: () => resolve(),
+    });
+    upload.findPreviousUploads().then((prev) => {
+      if (prev.length) upload.resumeFromPreviousUpload(prev[0]);
+      upload.start();
+    }).catch(() => upload.start());
+  });
+}
 async function uploadFiles(files) {
   if (!currentCustomer) return;
   if (currentFolderIsSystem) { toast("🔒 Files can't be added to the Emails folder by hand — it's filled automatically by Search Emails.", "err"); return; }
@@ -883,6 +911,8 @@ async function uploadFiles(files) {
   const pct = document.getElementById("uploadPct");
   const label = document.getElementById("uploadLabel");
   bar.classList.add("show");
+  let okCount = 0, failCount = 0;
+  const failMsgs = [];
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
     const progress = Math.round((i / files.length) * 100);
@@ -893,11 +923,20 @@ async function uploadFiles(files) {
       const dot = file.name.lastIndexOf(".");
       const ext = dot > -1 ? file.name.slice(dot) : "";
       const storagePath = `${currentCustomer.id}/${randId()}${ext}`;
-      const { error: upErr } = await sb.storage.from(STORAGE_BUCKET).upload(storagePath, file, {
-        contentType: file.type || "application/octet-stream",
-        upsert: false,
-      });
-      if (upErr) throw upErr;
+      if (file.size > LARGE_FILE_BYTES && window.tus) {
+        // Big files go up in resumable 6 MB pieces — far more reliable than one giant request.
+        await uploadLargeFile(storagePath, file, (frac) => {
+          const p = Math.round(((i + frac) / files.length) * 100);
+          fill.style.width = p + "%";
+          pct.textContent = p + "%";
+        });
+      } else {
+        const { error: upErr } = await sb.storage.from(STORAGE_BUCKET).upload(storagePath, file, {
+          contentType: file.type || "application/octet-stream",
+          upsert: false,
+        });
+        if (upErr) throw upErr;
+      }
       const { error: insErr } = await sb.from("nageo_files_files").insert({
         customer_id: currentCustomer.id,
         folder_id: currentFolderId,
@@ -906,16 +945,25 @@ async function uploadFiles(files) {
         mime_type: file.type || "application/octet-stream",
         storage_path: storagePath,
       });
-      if (insErr) throw insErr;
+      if (insErr) {
+        // The file landed in storage but its record didn't save — remove the orphan so nothing is half-uploaded.
+        try { await sb.storage.from(STORAGE_BUCKET).remove([storagePath]); } catch (_) {}
+        throw insErr;
+      }
+      okCount++;
     } catch (e) {
-      toast(`❌ Failed to upload ${file.name}: ${e.message}`, "err");
+      failCount++;
+      const raw = String((e && (e.message || e.error)) || e);
+      const tooBig = /size|too large|exceed|413|payload/i.test(raw);
+      failMsgs.push(`${file.name}: ${tooBig ? `this file (${formatSize(file.size)}) is bigger than the site's storage allows` : raw}`);
     }
   }
   fill.style.width = "100%";
   pct.textContent = "100%";
-  label.textContent = "Upload complete!";
-  setTimeout(() => bar.classList.remove("show"), 1500);
-  toast(`✅ ${files.length} file${files.length > 1 ? 's' : ''} uploaded!`, "ok");
+  label.textContent = failCount ? (okCount ? "Finished with errors" : "Upload failed") : "Upload complete!";
+  setTimeout(() => bar.classList.remove("show"), failCount ? 4000 : 1500);
+  if (failCount) toast(`❌ ${failCount} file${failCount > 1 ? 's' : ''} did NOT upload. ${failMsgs[0]}`, "err");
+  else toast(`✅ ${okCount} file${okCount > 1 ? 's' : ''} uploaded!`, "ok");
   loadFileView();
 }
 // ── FILE ACTIONS ──
