@@ -348,6 +348,11 @@ html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sa
 </style>
 </head>
 <body>
+<div id="hubGate" style="position:fixed;inset:0;z-index:99999;background:#0f2341;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;font-family:system-ui,sans-serif;">
+  <div style="font-size:22px;font-weight:700;">NAGeo Files</div>
+  <div id="hubGateMsg" style="max-width:420px;font-size:14px;line-height:1.5;">Checking your sign-in&hellip;</div>
+  <button type="button" id="hubGateBtn" style="display:none;padding:12px 22px;border-radius:10px;border:0;background:#2a7de1;color:#fff;font-size:15px;font-weight:600;cursor:pointer;">Go to the hub</button>
+</div>
 <!-- REGISTRATION -->
 <div class="reg-screen" id="regScreen">
   <div class="reg-card">
@@ -613,7 +618,7 @@ html,body{height:100%;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sa
      after a hard refresh of this page, since app.js itself was never
      re-requested. Bump this number any time app.js changes. -->
 <script src="https://cdn.jsdelivr.net/npm/tus-js-client@4.1.0/dist/tus.min.js"></script>
-<script src="app.js?v=21"></script>
+<script src="app.js?v=22"></script>
 <script src="teams.js?v=1"></script>
 </body>
 </html>

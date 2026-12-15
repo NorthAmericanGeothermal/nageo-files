@@ -1,7 +1,35 @@
 // NAGeo Files — app.js (Supabase-backed — replaces the old Cloudflare Worker)
 const SUPABASE_URL = "https://hpgwwegjsxyxovdattoc.supabase.co";
 const SUPABASE_KEY = "sb_publishable_D2PqYQoJjZ8koEM9NPvmeg_KB_Wa66H";
-const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+/* NAGeo sign-in storage: keeps the one shared login in the browser even when an extension or setting drops the usual storage. Tries browser storage first, checks the write really stuck, then falls back to a cookie, then to per-tab storage. */
+var NAGEO_SESSION_KEY = 'nageo-sess';
+var nageoStore = (function(){
+  var CK = 'nageo_s_', CHUNK = 900, mem = {};
+  function ckGet(k){ try { var out = '', i = 0, m; for (;;) { m = document.cookie.match(new RegExp('(?:^|; )' + CK + i + '=([^;]*)')); if (!m) break; out += decodeURIComponent(m[1]); i++; } return i ? out : null; } catch (e) { return null; } }
+  function ckDel(k){ try { for (var i = 0; i < 12; i++) document.cookie = CK + i + '=; path=/; max-age=0; SameSite=Lax; Secure'; } catch (e) {} }
+  function ckSet(k, v){ try { ckDel(k); var n = Math.ceil(v.length / CHUNK); if (n > 12) return false; for (var i = 0; i < n; i++) document.cookie = CK + i + '=' + encodeURIComponent(v.slice(i * CHUNK, (i + 1) * CHUNK)) + '; path=/; max-age=604800; SameSite=Lax; Secure'; return ckGet(k) === v; } catch (e) { return false; } }
+  function ssGet(k){ try { return sessionStorage.getItem(k); } catch (e) { return null; } }
+  function ssSet(k, v){ try { sessionStorage.setItem(k, v); return sessionStorage.getItem(k) === v; } catch (e) { return false; } }
+  return {
+    getItem: function(k){ var v = null; try { v = localStorage.getItem(k); } catch (e) {} return v || ckGet(k) || ssGet(k) || mem[k] || null; },
+    setItem: function(k, v){ var ok = false; try { localStorage.setItem(k, v); ok = localStorage.getItem(k) === v; } catch (e) {} if (ok) { ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; return; } var c = ckSet(k, v); var s = ssSet(k, v); if (!c && !s) mem[k] = v; },
+    removeItem: function(k){ try { localStorage.removeItem(k); } catch (e) {} ckDel(k); try { sessionStorage.removeItem(k); } catch (e2) {} delete mem[k]; }
+  };
+})();
+var NAGEO_AUTH = { storage: nageoStore, storageKey: NAGEO_SESSION_KEY, persistSession: true, autoRefreshToken: true, detectSessionInUrl: false };
+// If the hub just sent the person back and there is still no login, stop bouncing and say why.
+function nageoLooped(){ return /[?&]nhb=1(&|$)/.test(location.search); }
+function nageoWhy(){
+  var t = function(f){ try { return f() ? 'ok' : 'LOST'; } catch (e) { return 'blocked'; } };
+  var ls = t(function(){ localStorage.setItem('nt','1'); var r = localStorage.getItem('nt')==='1'; localStorage.removeItem('nt'); return r; });
+  var ss = t(function(){ sessionStorage.setItem('nt','1'); var r = sessionStorage.getItem('nt')==='1'; sessionStorage.removeItem('nt'); return r; });
+  var ck = t(function(){ document.cookie='nt=1; path=/; SameSite=Lax; Secure'; var r = /(?:^|; )nt=1/.test(document.cookie); document.cookie='nt=; path=/; max-age=0; Secure'; return r; });
+  return 'Signed in at the hub, but this page could not see the login. Browser storage: local=' + ls + ', tab=' + ss + ', cookie=' + ck + '. Try Ctrl+Shift+R, or turn off extensions for this site.';
+}
+const sb = supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: NAGEO_AUTH });
+const HUB_URL = "https://northamericangeothermal.github.io/nageo-hub/";
+const APP_KEY = "files";
+function goHub() { location.replace(HUB_URL + "?next=" + encodeURIComponent(location.href)); }
 const HCP_CUSTOMERS_URL = SUPABASE_URL + "/functions/v1/nageo-files-hcp-customers";
 const SEARCH_EMAILS_URL = SUPABASE_URL + "/functions/v1/nageo-files-search-emails";
 const THREAD_SUMMARY_URL = SUPABASE_URL + "/functions/v1/nageo-files-thread-summary";
@@ -63,13 +91,39 @@ let threadSortOrder = localStorage.getItem("nageo_files_thread_sort") || "newest
 // Drag & drop move state
 let dragData = null; // {type, id, name}
 // ── INIT ──
-document.addEventListener("DOMContentLoaded", () => {
+// First sign in at the hub (same login as every NAGeo site). Files then still asks for its own registration code on each device.
+function hubGateSay(msg, showBtn) {
+  const m = document.getElementById("hubGateMsg"); if (m) m.textContent = msg;
+  const b = document.getElementById("hubGateBtn"); if (b) b.style.display = showBtn ? "" : "none";
+  const g = document.getElementById("hubGate"); if (g) g.style.display = "flex";
+}
+async function hubGate() {
+  try {
+    const s = (await sb.auth.getSession()).data.session;
+    if (!s) { if (nageoLooped()) { hubGateSay(nageoWhy(), true); return false; } goHub(); return false; }
+    const p = (await sb.from("staff_profiles").select("is_admin,active").eq("user_id", s.user.id).maybeSingle()).data;
+    if (!p || !p.active) { hubGateSay("This account does not have access. Ask Michael.", true); return false; }
+    if (!p.is_admin) {
+      const a = (await sb.from("staff_apps").select("app_key").eq("user_id", s.user.id).eq("app_key", APP_KEY).maybeSingle()).data;
+      if (!a) { hubGateSay("This account does not have access to NAGeo Files. Ask Michael.", true); return false; }
+    }
+    document.getElementById("hubGate").style.display = "none";
+    return true;
+  } catch (e) {
+    console.error(e);
+    hubGateSay("Could not check your sign-in. Reload, or go back to the hub.", true);
+    return false;
+  }
+}
+document.addEventListener("DOMContentLoaded", async () => {
+  wireEvents();
+  document.getElementById("hubGateBtn").addEventListener("click", goHub);
+  if (!(await hubGate())) return;
   if (regCode) {
     showApp();
   } else {
     showReg();
   }
-  wireEvents();
 });
 function wireEvents() {
   // Registration
@@ -90,9 +144,9 @@ function wireEvents() {
   document.getElementById("sweepStopBtn").addEventListener("click", function () { sweepCancelled = true; });
   // Sign out
   document.getElementById("signOutBtn").addEventListener("click", () => {
-    if (confirm("This will sign out this device. You'll need the registration code again.")) {
+    if (confirm("This will sign you out of NAGeo, and this device will need the registration code again.")) {
       localStorage.removeItem(REG_KEY);
-      location.reload();
+      sb.auth.signOut().finally(goHub);
     }
   });
   // Hamburger (mobile)
