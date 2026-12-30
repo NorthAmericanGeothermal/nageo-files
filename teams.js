@@ -483,6 +483,7 @@
   // Drag a Teams file out: fetch its temporary web address when the mouse
   // is over it, so it is ready by the time the drag starts.
   var asked = {};
+  var noLink = false; // true once the server says it cannot give drag links yet
   window.teamsReady = async function (idx) {
     var it = teamsItems[idx];
     if (!it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
@@ -491,13 +492,17 @@
       var cur = currentTeamsParent();
       var res = await teamsCall({ action: "link", drive_id: cur.drive_id, item_id: it.id });
       if (res.url) NageoDrag.set("teams:" + it.id, res.url, 30 * 60 * 1000);
-    } catch (e) { console.warn("Teams drag link:", e.message); }
+    } catch (e) { if (/unknown action/i.test(e.message)) noLink = true; console.warn("Teams drag link:", e.message); }
     asked[it.id] = false;
   };
   window.teamsDrag = function (evt, idx) {
     var it = teamsItems[idx];
     var url = it && NageoDrag.get("teams:" + it.id);
-    if (!url) { evt.preventDefault(); window.teamsReady(idx); toast("Getting that file ready. Try the drag again."); return; }
+    if (!url) {
+      evt.preventDefault(); window.teamsReady(idx);
+      toast(noLink ? "Dragging Teams files out isn't switched on yet. Use the download button for now." : "Getting that file ready. Try the drag again.");
+      return;
+    }
     evt.dataTransfer.effectAllowed = "copy";
     NageoDrag.attach(evt, it.name, it.mime, url);
   };
