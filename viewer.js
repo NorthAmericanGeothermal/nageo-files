@@ -228,6 +228,9 @@
   var FRESH = 50 * 60 * 1000;
   var drag = {
     internal: false,
+    // Only Chrome and Edge can hand a dragged file to another window or the desktop.
+    supported: !!window.chrome,
+    noSupport: "Safari can't drag files out of a website. Open NAGeo Files in Chrome to do that.",
     get: function (key) { var l = links[key]; return l && Date.now() - l.at < l.life ? l.url : null; },
     set: function (key, url, life) { links[key] = { url: url, at: Date.now(), life: life || FRESH }; },
     attach: function (evt, name, mime, url) {
