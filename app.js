@@ -825,6 +825,7 @@ function renderBreadcrumb() {
 // ── DRAG & DROP MOVE ──
 // Gets the web address of each listed file ready, so it can be dragged out.
 async function primeDragLinks(files) {
+  if (!NageoDrag.supported) return;
   const paths = (files || []).map(f => f.storage_path).filter(p => p && !NageoDrag.get(p));
   for (let i = 0; i < paths.length; i += 200) {
     const { data } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(paths.slice(i, i + 200), 3600);
@@ -836,7 +837,9 @@ function handleDragStart(evt, type, data) {
   if (type === "folder" && data.is_system) { evt.preventDefault(); return; } // the Emails folder can't be dragged
   // Saved emails can be copied out, but never moved.
   const movable = !(type === "file" && (data.gmail_message_id || currentFolderIsSystem));
-  const url = type === "file" ? NageoDrag.get(data.storage_path) : null;
+  const url = type === "file" && NageoDrag.supported ? NageoDrag.get(data.storage_path) : null;
+  if (type === "file" && !NageoDrag.supported && (!movable || !NageoDrag.told)) { NageoDrag.told = true; toast(NageoDrag.noSupport, "err"); }
+  if (!movable && !NageoDrag.supported) { evt.preventDefault(); return; }
   if (!movable && !url) { evt.preventDefault(); primeDragLinks([data]); toast("Getting that file ready. Try the drag again."); return; }
   dragData = movable ? { type, id: data.id, name: data.name } : null;
   evt.dataTransfer.effectAllowed = url ? (movable ? "copyMove" : "copy") : "move";
