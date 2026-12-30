@@ -486,7 +486,7 @@
   var noLink = false; // true once the server says it cannot give drag links yet
   window.teamsReady = async function (idx) {
     var it = teamsItems[idx];
-    if (!it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
+    if (!NageoDrag.supported || !it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
     asked[it.id] = true;
     try {
       var cur = currentTeamsParent();
@@ -497,6 +497,7 @@
   };
   window.teamsDrag = function (evt, idx) {
     var it = teamsItems[idx];
+    if (!NageoDrag.supported) { evt.preventDefault(); toast(NageoDrag.noSupport, "err"); return; }
     var url = it && NageoDrag.get("teams:" + it.id);
     if (!url) {
       evt.preventDefault(); window.teamsReady(idx);
