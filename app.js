@@ -561,7 +561,7 @@ function renderFileView(folders, files) {
         const clickHandler = (selectMode && !isSys)
           ? `toggleItemSelect('file', ${dataAttr})`
           : `previewFile(${dataAttr})`;
-        const dragAttrs = (selectMode || isSys) ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`;
+        const dragAttrs = selectMode ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`;
         html += `
           <div class="file-card${selected ? ' card-selected' : ''}${isSys ? ' folder-card-system' : ''}" ${dragAttrs} onclick="${clickHandler}">
             ${(selectMode && !isSys) ? `<div class="card-checkbox${selected ? ' checked' : ''}"></div>` : ''}
@@ -577,6 +577,7 @@ function renderFileView(folders, files) {
   }
   el.innerHTML = html;
   rewireDrop();
+  primeDragLinks(files);
 }
 // Renders the thread-folder list for a customer's 📧 Emails overview page as
 // horizontal rows rather than the small square grid regular folders use —
@@ -665,7 +666,7 @@ function renderEmailFileList(files) {
     var subjectText = bestFileSubject(f);
     var senderText = shortSenderName(f.sender);
     html += `
-      <div class="thread-row${selected ? ' card-selected' : ''}" onclick="${clickHandler}">
+      <div class="thread-row${selected ? ' card-selected' : ''}" ${selectMode ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`} onclick="${clickHandler}">
         ${selectMode ? `<div class="card-checkbox${selected ? ' checked' : ''}"></div>` : `<div class="thread-row-icon">✉️</div>`}
         <div class="thread-row-main">
           <div class="thread-row-top">
@@ -699,10 +700,11 @@ function rewireDrop() {
   const ov = document.getElementById("dropOverlay");
   if (!ov) return;
   dropWired = true;
-  fc.addEventListener("dragover", e => { e.preventDefault(); if (!currentFolderIsSystem) ov.classList.add("active"); });
+  fc.addEventListener("dragover", e => { e.preventDefault(); if (NageoDrag.internal) return; if (!currentFolderIsSystem) ov.classList.add("active"); });
   fc.addEventListener("dragleave", e => { if (!fc.contains(e.relatedTarget)) ov.classList.remove("active"); });
   fc.addEventListener("drop", e => {
     e.preventDefault(); ov.classList.remove("active");
+    if (NageoDrag.internal) return; // one of our own files let go on the page
     if (currentFolderIsSystem) { toast("🔒 Files can't be added to the Emails folder by hand — it's filled automatically by Search Emails.", "err"); return; }
     const files = Array.from(e.dataTransfer.files);
     if (files.length) uploadFiles(files);
@@ -821,13 +823,25 @@ function renderBreadcrumb() {
   el.innerHTML = html;
 }
 // ── DRAG & DROP MOVE ──
+// Gets the web address of each listed file ready, so it can be dragged out.
+async function primeDragLinks(files) {
+  const paths = (files || []).map(f => f.storage_path).filter(p => p && !NageoDrag.get(p));
+  for (let i = 0; i < paths.length; i += 200) {
+    const { data } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(paths.slice(i, i + 200), 3600);
+    (data || []).forEach(d => { if (d.signedUrl) NageoDrag.set(d.path, d.signedUrl); });
+  }
+}
 function handleDragStart(evt, type, data) {
   if (selectMode) { evt.preventDefault(); return; }
   if (type === "folder" && data.is_system) { evt.preventDefault(); return; } // the Emails folder can't be dragged
-  if (type === "file" && data.gmail_message_id) { evt.preventDefault(); return; } // saved emails can't be moved
-  dragData = { type, id: data.id, name: data.name };
-  evt.dataTransfer.effectAllowed = "move";
-  evt.dataTransfer.setData("text/plain", String(data.id)); // Firefox requires data to be set to allow the drag
+  // Saved emails can be copied out, but never moved.
+  const movable = !(type === "file" && (data.gmail_message_id || currentFolderIsSystem));
+  const url = type === "file" ? NageoDrag.get(data.storage_path) : null;
+  if (!movable && !url) { evt.preventDefault(); primeDragLinks([data]); toast("Getting that file ready. Try the drag again."); return; }
+  dragData = movable ? { type, id: data.id, name: data.name } : null;
+  evt.dataTransfer.effectAllowed = url ? (movable ? "copyMove" : "copy") : "move";
+  if (url) NageoDrag.attach(evt, data.name, data.mime_type, url);
+  else evt.dataTransfer.setData("text/plain", String(data.id)); // Firefox requires data to be set to allow the drag
   evt.currentTarget.classList.add("dragging");
 }
 function handleDragEnd(evt) {
@@ -1022,38 +1036,11 @@ async function uploadFiles(files) {
 }
 // ── FILE ACTIONS ──
 async function previewFile(file) {
-  const mime = file.mime_type || "";
-  const isImage = mime.startsWith("image/");
-  const isPDF = mime === "application/pdf";
-  const isHtml = mime === "text/html"; // saved-email archives from the Emails folder
-  if (!isImage && !isPDF && !isHtml) {
-    // Not previewable — download instead
-    downloadFile(file);
-    return;
-  }
-  document.getElementById("previewTitle").textContent = file.name;
-  document.getElementById("previewContent").innerHTML = `<div style="padding:2rem;text-align:center;color:var(--text3);">Loading preview…</div>`;
-  openModal("modalPreview");
-  try {
+  NageoViewer.open(file.name, file.mime_type, async () => {
     const { data, error } = await sb.storage.from(STORAGE_BUCKET).download(file.storage_path);
     if (error) throw error;
-    if (isImage) {
-      const objUrl = URL.createObjectURL(data);
-      document.getElementById("previewContent").innerHTML = `<img class="preview-img" src="${objUrl}" alt="${esc(file.name)}">`;
-    } else if (isPDF) {
-      const objUrl = URL.createObjectURL(data);
-      document.getElementById("previewContent").innerHTML = `<iframe class="preview-pdf" src="${objUrl}"></iframe>`;
-    } else {
-      // HTML email archive — render via sandboxed srcdoc, same safe pattern
-      // used for the live email search results, so nothing in a saved
-      // email's markup/script can touch the rest of the page.
-      const text = await data.text();
-      document.getElementById("previewContent").innerHTML = `<iframe class="preview-pdf" id="previewHtmlFrame" sandbox="allow-popups allow-same-origin" title="${esc(file.name)}"></iframe>`;
-      document.getElementById("previewHtmlFrame").srcdoc = text;
-    }
-  } catch (e) {
-    document.getElementById("previewContent").innerHTML = `<div style="padding:2rem;text-align:center;color:var(--red);">❌ Could not load preview.<br><small>${e.message}</small></div>`;
-  }
+    return data;
+  }, () => downloadFile(file));
 }
 async function downloadFile(file) {
   toast("⬇️ Downloading…");
