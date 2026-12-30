@@ -464,7 +464,7 @@
     if (files.length) {
       html += '<div class="section-label">📄 Files</div><div class="file-grid">';
       files.forEach(function (x) {
-        html += '<div class="file-card" onclick="teamsPreview(' + x.i + ')">'
+        html += '<div class="file-card" draggable="true" onmouseenter="teamsReady(' + x.i + ')" ondragstart="teamsDrag(event,' + x.i + ')" onclick="teamsPreview(' + x.i + ')">'
           + '<div class="card-icon">' + fileIcon(x.it.name) + '</div>'
           + '<div class="card-name">' + esc(x.it.name) + '</div>'
           + '<div class="card-meta">' + formatSize(x.it.size) + '</div>'
@@ -480,25 +480,35 @@
     return teamsView.trail[teamsView.trail.length - 1];
   }
 
+  // Drag a Teams file out: fetch its temporary web address when the mouse
+  // is over it, so it is ready by the time the drag starts.
+  var asked = {};
+  window.teamsReady = async function (idx) {
+    var it = teamsItems[idx];
+    if (!it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
+    asked[it.id] = true;
+    try {
+      var cur = currentTeamsParent();
+      var res = await teamsCall({ action: "link", drive_id: cur.drive_id, item_id: it.id });
+      if (res.url) NageoDrag.set("teams:" + it.id, res.url, 30 * 60 * 1000);
+    } catch (e) { console.warn("Teams drag link:", e.message); }
+    asked[it.id] = false;
+  };
+  window.teamsDrag = function (evt, idx) {
+    var it = teamsItems[idx];
+    var url = it && NageoDrag.get("teams:" + it.id);
+    if (!url) { evt.preventDefault(); window.teamsReady(idx); toast("Getting that file ready. Try the drag again."); return; }
+    evt.dataTransfer.effectAllowed = "copy";
+    NageoDrag.attach(evt, it.name, it.mime, url);
+  };
+
   window.teamsPreview = async function (idx) {
     var it = teamsItems[idx];
     if (!it) return;
-    var isImage = (it.mime || "").indexOf("image/") === 0;
-    var isPDF = it.mime === "application/pdf" || /\.pdf$/i.test(it.name);
-    if (!isImage && !isPDF) { window.teamsDownload(idx); return; }
-    document.getElementById("previewTitle").textContent = it.name;
-    document.getElementById("previewContent").innerHTML = '<div style="padding:2rem;text-align:center;color:var(--text3);">Loading preview…</div>';
-    openModal("modalPreview");
-    try {
-      var cur = currentTeamsParent();
-      var blob = await teamsCall({ action: "file", drive_id: cur.drive_id, item_id: it.id }, true);
-      var url = URL.createObjectURL(isPDF ? new Blob([blob], { type: "application/pdf" }) : blob);
-      document.getElementById("previewContent").innerHTML = isPDF
-        ? '<iframe class="preview-pdf" src="' + url + '"></iframe>'
-        : '<img class="preview-img" src="' + url + '" alt="' + esc(it.name) + '">';
-    } catch (e) {
-      document.getElementById("previewContent").innerHTML = '<div style="padding:2rem;text-align:center;color:var(--red);">❌ Could not load preview.<br><small>' + esc(e.message) + '</small></div>';
-    }
+    var cur = currentTeamsParent();
+    NageoViewer.open(it.name, it.mime, function () {
+      return teamsCall({ action: "file", drive_id: cur.drive_id, item_id: it.id }, true);
+    }, function () { window.teamsDownload(idx); });
   };
 
   window.teamsDownload = async function (idx) {
@@ -760,21 +770,9 @@
 
   // Preview / download a Teams file straight from a search result.
   async function viewTeamsFile(it) {
-    var isImage = (it.mime || "").indexOf("image/") === 0;
-    var isPDF = it.mime === "application/pdf" || /\.pdf$/i.test(it.name);
-    if (!isImage && !isPDF) { downloadTeamsFile(it); return; }
-    document.getElementById("previewTitle").textContent = it.name;
-    document.getElementById("previewContent").innerHTML = '<div style="padding:2rem;text-align:center;color:var(--text3);">Loading preview…</div>';
-    openModal("modalPreview");
-    try {
-      var blob = await teamsCall({ action: "file", drive_id: it.drive_id, item_id: it.id }, true);
-      var url = URL.createObjectURL(isPDF ? new Blob([blob], { type: "application/pdf" }) : blob);
-      document.getElementById("previewContent").innerHTML = isPDF
-        ? '<iframe class="preview-pdf" src="' + url + '"></iframe>'
-        : '<img class="preview-img" src="' + url + '" alt="' + esc(it.name) + '">';
-    } catch (e) {
-      document.getElementById("previewContent").innerHTML = '<div style="padding:2rem;text-align:center;color:var(--red);">❌ Could not load preview.<br><small>' + esc(e.message) + '</small></div>';
-    }
+    NageoViewer.open(it.name, it.mime, function () {
+      return teamsCall({ action: "file", drive_id: it.drive_id, item_id: it.id }, true);
+    }, function () { downloadTeamsFile(it); });
   }
   async function downloadTeamsFile(it) {
     toast("⬇️ Downloading…");
