@@ -158,13 +158,13 @@
         teamsParents = pr.error ? [] : (pr.data || []);
       }
       var tag = c.customer_id;
-      var own = await sb.from("nageo_files_teams_channels").select("channel_id, team_name, channel_name, id_tag").eq("id_tag", tag);
+      var own = await sb.from("nageo_files_teams_channels").select("channel_id, team_id, team_name, channel_name, id_tag").eq("id_tag", tag);
       var list = (own.data || []).filter(function (ch) {
         return !teamsParents.some(function (p) { return p.parent_id_tag !== tag && nameHas(ch.channel_name, p.match_text); });
       });
       var rules = teamsParents.filter(function (p) { return p.parent_id_tag === tag; });
       for (var i = 0; i < rules.length; i++) {
-        var r = await sb.from("nageo_files_teams_channels").select("channel_id, team_name, channel_name, id_tag")
+        var r = await sb.from("nageo_files_teams_channels").select("channel_id, team_id, team_name, channel_name, id_tag")
           .ilike("channel_name", "%" + rules[i].match_text + "%");
         list = list.concat((r.data || []).map(function (x) { x.viaParent = true; return x; }));
       }
@@ -277,6 +277,7 @@
 
   window.teamsGoTo = function (i) {
     if (!teamsView) return;
+    teamsView.chat = false;
     if (i < 0) {
       teamsView.trail = [];
       if (teamsView.channels.length === 1) {
@@ -291,6 +292,7 @@
 
   window.teamsOpenChannel = function (idx) {
     var c = teamsView.channels[idx];
+    teamsView.chat = false;
     teamsView.trail = [{ type: "channel", label: c.channel_name, channel_id: c.channel_id }];
     loadFileView();
   };
@@ -383,9 +385,27 @@
   }
 
   // ── The Teams view itself ──
+  // The channel being viewed, and the Files / Chat switch for it.
+  function openChannelRow() {
+    var cur = teamsView.trail[teamsView.trail.length - 1];
+    return cur && teamsView.channels.filter(function (c) { return c.channel_id === cur.channel_id; })[0];
+  }
+  function chatTabs() {
+    if (!openChannelRow()) return "";
+    function tab(on, label) {
+      return '<button class="teams-btn-' + (teamsView.chat === on ? "yes" : "skip") + '" onclick="teamsChat(' + on + ')">' + label + "</button>";
+    }
+    return tab(false, "📄 Files") + tab(true, "💬 Chat");
+  }
+  window.teamsChat = function (on) {
+    if (!teamsView) return;
+    teamsView.chat = on;
+    loadFileView();
+  };
+
   function teamsToolbar() {
     var locked = teamsView.all.filter(function (c) { return c.status === "review" && teamsView.skipped[c.channel_id]; }).length;
-    return '<div class="teams-toolbar"><span class="teams-note">Live from Microsoft Teams</span>'
+    return '<div class="teams-toolbar">' + chatTabs() + '<span class="teams-note">Live from Microsoft Teams</span>'
       + (locked ? '<button class="teams-btn-skip" onclick="teamsReviewLocked()">🔒 ' + locked + ' locked — review</button>' : '')
       + '<button class="teams-btn-skip" onclick="loadFileView()">🔄 Refresh</button></div>';
   }
@@ -419,6 +439,13 @@
           + '<div class="card-meta">' + esc(c.team_name) + '</div></div>';
       });
       el.innerHTML = html + '</div>';
+      return;
+    }
+
+    var row = openChannelRow();
+    if (teamsView.chat && row) {
+      el.innerHTML = overlay + teamsToolbar() + '<div></div>';
+      NageoTeamsChat(el.lastChild, row.team_id, row.channel_id);
       return;
     }
 
