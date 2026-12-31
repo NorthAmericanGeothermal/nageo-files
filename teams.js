@@ -18,6 +18,7 @@
   "use strict";
 
   var TEAMS_URL = SUPABASE_URL + "/functions/v1/nageo-files-teams";
+  var TEAMS_LINK_URL = TEAMS_URL + "-link"; // temporary addresses for dragging files out
 
   // teamsView = null when browsing normally; otherwise:
   //   all     — every channel found for this customer (each has .status:
@@ -110,8 +111,8 @@
   };
 
   // ── Talking to the edge function ──
-  async function teamsCall(payload, asBlob) {
-    var res = await fetch(TEAMS_URL, {
+  async function teamsCall(payload, asBlob, url) {
+    var res = await fetch(url || TEAMS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + SUPABASE_KEY, "apikey": SUPABASE_KEY },
       body: JSON.stringify(Object.assign({ code: regCode }, payload)),
@@ -510,16 +511,15 @@
   // Drag a Teams file out: fetch its temporary web address when the mouse
   // is over it, so it is ready by the time the drag starts.
   var asked = {};
-  var noLink = false; // true once the server says it cannot give drag links yet
   window.teamsReady = async function (idx) {
     var it = teamsItems[idx];
     if (!NageoDrag.supported || !it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
     asked[it.id] = true;
     try {
       var cur = currentTeamsParent();
-      var res = await teamsCall({ action: "link", drive_id: cur.drive_id, item_id: it.id });
+      var res = await teamsCall({ channel_id: cur.channel_id, drive_id: cur.drive_id, item_id: it.id }, false, TEAMS_LINK_URL);
       if (res.url) NageoDrag.set("teams:" + it.id, res.url, 30 * 60 * 1000);
-    } catch (e) { if (/unknown action/i.test(e.message)) noLink = true; console.warn("Teams drag link:", e.message); }
+    } catch (e) { console.warn("Teams drag link:", e.message); }
     asked[it.id] = false;
   };
   window.teamsDrag = function (evt, idx) {
@@ -528,7 +528,7 @@
     var url = it && NageoDrag.get("teams:" + it.id);
     if (!url) {
       evt.preventDefault(); window.teamsReady(idx);
-      toast(noLink ? "Dragging Teams files out isn't switched on yet. Use the download button for now." : "Getting that file ready. Try the drag again.");
+      toast("Getting that file ready. Try the drag again.");
       return;
     }
     evt.dataTransfer.effectAllowed = "copy";
