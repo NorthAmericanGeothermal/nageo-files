@@ -190,6 +190,10 @@ function wireEvents() {
   document.getElementById("selectAllBtn").addEventListener("click", selectAllInView);
   document.getElementById("selectCancelBtn").addEventListener("click", () => { if (selectMode) toggleSelectMode(); });
   document.getElementById("selectDownloadBtn").addEventListener("click", bulkDownloadSelected);
+  document.getElementById("selectMoveBtn").addEventListener("click", openMoveProfile);
+  document.getElementById("moveSearch").addEventListener("input", renderMoveResults);
+  document.getElementById("moveBackBtn").addEventListener("click", showMovePick);
+  document.getElementById("moveOkBtn").addEventListener("click", doMoveProfile);
   document.getElementById("selectDeleteBtn").addEventListener("click", confirmBulkDelete);
   // Email tools — collapsed under one "📧 Email Tools" dropdown so the
   // action bar doesn't keep growing as more email (and eventually other
@@ -283,6 +287,8 @@ function showReg() {
   document.getElementById("app").classList.remove("visible");
 }
 function showApp() {
+  // Lets the team chat's "Save to Files" skip the code for this person on other computers.
+  sb.rpc("files_remember_unlock").then(function () {});
   document.getElementById("regScreen").style.display = "none";
   document.getElementById("app").classList.add("visible");
   loadCustomers();
@@ -1211,6 +1217,7 @@ function updateSelectBar() {
   const count = selectedItems.size;
   document.getElementById("selectCount").textContent = count === 0 ? "Tap files or folders to select them" : `${count} selected`;
   document.getElementById("selectDownloadBtn").disabled = count === 0;
+  document.getElementById("selectMoveBtn").disabled = count === 0 || currentFolderIsSystem;
   document.getElementById("selectDeleteBtn").disabled = count === 0;
 }
 function confirmBulkDelete() {
@@ -1224,6 +1231,93 @@ function confirmBulkDelete() {
   if (fileCount) parts.push(`${fileCount} file${fileCount > 1 ? 's' : ''}`);
   document.getElementById("deleteMsg").textContent = `Delete ${parts.join(" and ")}? This cannot be undone.`;
   openModal("modalDelete");
+}
+// ── MOVE TO OTHER PROFILE ──
+// What is being moved is fixed when the window opens, so it can't change underneath the person.
+let moveJob = null;
+function profileLabel(c) { return `${c.name}  #${c.customer_id}${c.address ? ' · ' + c.address : ''}`; }
+function openMoveProfile() {
+  const items = Array.from(selectedItems.values()).filter(i => !i.data.is_system);
+  if (!items.length || !currentCustomer || currentFolderIsSystem) return;
+  moveJob = { items, from: currentCustomer, to: null };
+  const names = items.slice(0, 4).map(i => (i.type === "folder" ? "📁 " : "") + i.data.name).join(", ");
+  moveJob.what = `${items.length} item${items.length > 1 ? 's' : ''}: ${names}${items.length > 4 ? ` and ${items.length - 4} more` : ''}${items.some(i => i.type === "folder") ? " (folders move with everything inside)" : ""}`;
+  document.getElementById("moveWhat").textContent = "Moving " + moveJob.what;
+  document.getElementById("moveSearch").value = "";
+  showMovePick();
+  openModal("modalMove");
+}
+function showMovePick() {
+  if (moveJob) moveJob.to = null;
+  document.getElementById("movePick").style.display = "";
+  document.getElementById("moveConfirm").style.display = "none";
+  renderMoveResults();
+}
+function renderMoveResults() {
+  const box = document.getElementById("moveResults");
+  const q = document.getElementById("moveSearch").value.trim().toLowerCase();
+  box.innerHTML = "";
+  if (!q || !moveJob) return;
+  const hits = allCustomers.filter(c => c.id !== moveJob.from.id &&
+    `${c.name} ${c.customer_id} ${c.address || ''}`.toLowerCase().includes(q)).slice(0, 8);
+  if (!hits.length) { box.textContent = "No matching profile."; return; }
+  hits.forEach(c => {
+    const b = document.createElement("button");
+    b.className = "move-row";
+    b.innerHTML = `${esc(c.name)} #${esc(c.customer_id)}<small>${esc(c.address || '')}</small>`;
+    b.onclick = () => pickMoveTarget(c);
+    box.appendChild(b);
+  });
+}
+async function pickMoveTarget(c) {
+  const job = moveJob;
+  job.to = c;
+  document.getElementById("movePick").style.display = "none";
+  document.getElementById("moveConfirm").style.display = "";
+  document.getElementById("moveItems").textContent = job.what;
+  document.getElementById("moveFrom").textContent = profileLabel(job.from);
+  document.getElementById("moveTo").textContent = profileLabel(c);
+  const ok = document.getElementById("moveOkBtn");
+  ok.textContent = `Move to ${c.name}`;
+  ok.disabled = true;
+  const sel = document.getElementById("moveFolder");
+  sel.innerHTML = `<option value="">Main folder</option>`;
+  const { data, error } = await sb.from("nageo_files_folders").select("id,parent_id,name,is_system").eq("customer_id", c.id);
+  if (moveJob !== job || job.to !== c) return;
+  if (!error) {
+    const byId = new Map(data.map(f => [f.id, f]));
+    const path = f => {
+      const out = [], seen = new Set();
+      while (f && !seen.has(f.id)) { if (f.is_system) return null; seen.add(f.id); out.unshift(f.name); f = byId.get(f.parent_id); }
+      return out.join(" / ");
+    };
+    data.map(f => [f.id, path(f)]).filter(x => x[1]).sort((a, b) => a[1].localeCompare(b[1]))
+      .forEach(([id, p]) => sel.add(new Option(p, id)));
+  }
+  ok.disabled = false;
+}
+async function doMoveProfile() {
+  const job = moveJob;
+  if (!job || !job.to) return;
+  const ok = document.getElementById("moveOkBtn");
+  ok.disabled = true;
+  ok.textContent = "Moving…";
+  const ids = type => job.items.filter(i => i.type === type).map(i => i.data.id);
+  const { error } = await sb.rpc("nageo_files_move", {
+    p_from: job.from.id, p_to: job.to.id, p_files: ids("file"), p_folders: ids("folder"),
+    p_dest: document.getElementById("moveFolder").value || null,
+  });
+  ok.disabled = false;
+  ok.textContent = `Move to ${job.to.name}`;
+  if (error) {
+    toast(error.code === "23505" ? "❌ Nothing moved: that profile already has a copy of one of these emails." : "❌ Nothing moved: " + error.message, "err");
+    return;
+  }
+  closeModal("modalMove");
+  toast(`📦 Moved ${job.items.length} item${job.items.length > 1 ? 's' : ''} to ${job.to.name} #${job.to.customer_id}`, "ok");
+  moveJob = null;
+  exitSelectMode();
+  loadFileView();
 }
 // Recursively collects every file under a folder (for bulk download), preserving relative paths.
 async function collectFilesRecursive(customerId, folderId, pathPrefix) {
