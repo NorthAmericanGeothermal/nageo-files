@@ -59,6 +59,12 @@ const EMAILS_FOLDER_NAME = "📧 Emails";
 let regCode = localStorage.getItem(REG_KEY) || "";
 let allCustomers = [];
 let filteredCustomers = [];
+// Prospects (HCP "prospect" tag) can be archived. An archived profile is only
+// hidden while it is still a prospect; files are never touched.
+let archivedProspects = {}; // HCP customer id -> true
+let showArchived = false;
+let archiveReady = false;   // false until the archive table answers
+function isArchived(c) { return !!(c.prospect && archivedProspects[c.id]); }
 // Customer sidebar sort — 'name' (default, A–Z) or 'recent' (most recently
 // emailed first; there's deliberately no "oldest emailed" option, this is
 // purely for surfacing who needs attention). lastEmailedByCustomer maps
@@ -297,7 +303,7 @@ function showApp() {
 async function loadCustomers() {
   document.getElementById("customerList").innerHTML = '<div class="sidebar-msg">Loading customers from HCP…<br><small style="opacity:.6">This may take a moment</small></div>';
   try {
-    const res = await fetch(HCP_CUSTOMERS_URL, {
+    const res = await fetch(HCP_CUSTOMERS_URL + "?prospects=1", {
       headers: { "Authorization": "Bearer " + SUPABASE_KEY, "apikey": SUPABASE_KEY },
     });
     const data = await res.json();
@@ -306,6 +312,7 @@ async function loadCustomers() {
     all.sort((a, b) => a.name.localeCompare(b.name));
     allCustomers = all;
     filteredCustomers = all;
+    await loadArchivedProspects();
     if (customerSortOrder === "recent" && !lastEmailedLoaded) {
       await loadLastEmailedDates();
     }
@@ -313,6 +320,46 @@ async function loadCustomers() {
   } catch (e) {
     document.getElementById("customerList").innerHTML = `<div class="sidebar-msg">❌ Could not load customers.<br><small>${e.message}</small><br><br><button onclick="loadCustomers()" style="padding:8px 16px;background:var(--blue);color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;">Try Again</button></div>`;
   }
+}
+async function loadArchivedProspects() {
+  try {
+    const { data, error } = await sb.from("nageo_files_archived").select("customer_id");
+    if (error) throw error;
+    archivedProspects = {};
+    (data || []).forEach(r => { archivedProspects[r.customer_id] = true; });
+    archiveReady = true;
+  } catch (e) {
+    console.warn("Archive list:", e.message);
+  }
+}
+async function toggleArchiveCurrent() {
+  const c = currentCustomer;
+  if (!c || !c.prospect) return;
+  const archive = !archivedProspects[c.id];
+  if (archive && !confirm("Archive " + c.name + "?\n\nThe profile is hidden from the list. Its files are kept, and you can restore it any time under Show archived.")) return;
+  const q = sb.from("nageo_files_archived");
+  const { error } = archive
+    ? await q.upsert({ customer_id: c.id, name: c.name }, { onConflict: "customer_id" })
+    : await q.delete().eq("customer_id", c.id);
+  if (error) { toast("❌ Couldn't save that: " + error.message, "err"); return; }
+  if (archive) archivedProspects[c.id] = true; else delete archivedProspects[c.id];
+  toast(archive ? "🗄️ Archived." : "↩️ Restored.", "ok");
+  updateProspectUI();
+  renderCustomerList(filteredCustomers);
+}
+function toggleShowArchived() {
+  showArchived = !showArchived;
+  renderCustomerList(filteredCustomers);
+}
+// Header badge + Archive / Restore button for the open profile.
+function updateProspectUI() {
+  const c = currentCustomer;
+  const badge = document.getElementById("fcProspect");
+  const btn = document.getElementById("archiveBtn");
+  if (badge) badge.style.display = c && c.prospect ? "inline-block" : "none";
+  if (!btn) return;
+  btn.style.display = c && c.prospect && archiveReady ? "" : "none";
+  btn.textContent = c && archivedProspects[c.id] ? "↩️ Restore from Archive" : "🗄️ Archive Prospect";
 }
 function customerTagFor(customerId) {
   const c = allCustomers.find(x => x.id === customerId);
@@ -405,20 +452,30 @@ function renderCustomerList(customers) {
     el.innerHTML = '<div class="sidebar-msg">No customers found.<br><small>Try a different search term.</small></div>';
     return;
   }
-  var sorted = sortCustomersForDisplay(customers);
+  var archivedCount = allCustomers.filter(isArchived).length;
+  if (!archivedCount) showArchived = false;
+  var sorted = sortCustomersForDisplay(customers.filter(c => isArchived(c) === showArchived));
+  var toggle = archivedCount
+    ? '<button class="archive-toggle" onclick="toggleShowArchived()">' + (showArchived ? "← Back to active customers" : "🗄️ Show archived (" + archivedCount + ")") + '</button>'
+    : '';
+  if (!sorted.length) {
+    el.innerHTML = '<div class="sidebar-msg">No matches here.</div>' + toggle;
+    return;
+  }
   el.innerHTML = sorted.map(c => {
     var lastEmailed = customerSortOrder === "recent" ? lastEmailedByCustomer[c.id] : null;
     var metaExtra = lastEmailed ? ' · Emailed ' + formatAmericanDate(lastEmailed) : (customerSortOrder === "recent" ? ' · No emails saved' : '');
     return `
-    <div class="customer-item${currentCustomer && currentCustomer.id === c.id ? ' active' : ''}" onclick="selectCustomer('${c.id}')">
+    <div class="customer-item${c.prospect ? ' prospect' : ''}${currentCustomer && currentCustomer.id === c.id ? ' active' : ''}" onclick="selectCustomer('${c.id}')">
       <div class="customer-avatar">${initials(c.name)}</div>
       <div class="customer-info">
         <div class="customer-name">${esc(c.name)}</div>
-        <div class="customer-meta">#${esc(c.customer_id)}${c.address ? ' · ' + esc(c.address) : ''}${esc(metaExtra)}</div>
+        ${c.prospect ? '<span class="prospect-badge">' + (isArchived(c) ? 'ARCHIVED PROSPECT' : 'PROSPECT') + '</span>' : ''}
+        <div class="customer-meta">${c.customer_id ? '#' + esc(c.customer_id) : 'No ID yet'}${c.address ? ' · ' + esc(c.address) : ''}${esc(metaExtra)}</div>
       </div>
     </div>
   `;
-  }).join("");
+  }).join("") + toggle;
 }
 function selectCustomer(id) {
   const c = allCustomers.find(x => x.id === id);
@@ -432,7 +489,8 @@ function selectCustomer(id) {
   document.getElementById("emptyState").style.display = "none";
   document.getElementById("fileBrowser").classList.add("show");
   document.getElementById("fcName").textContent = c.name;
-  document.getElementById("fcMeta").textContent = `#${c.customer_id}${c.address ? ' · ' + c.address : ''}`;
+  document.getElementById("fcMeta").textContent = `${c.customer_id ? '#' + c.customer_id : 'No ID yet'}${c.address ? ' · ' + c.address : ''}`;
+  updateProspectUI();
   // Close sidebar on mobile
   document.getElementById("sidebar").classList.remove("open");
   loadFileView();
@@ -1458,7 +1516,8 @@ async function jumpToFolder(customerId, folderId) {
     document.getElementById("emptyState").style.display = "none";
     document.getElementById("fileBrowser").classList.add("show");
     document.getElementById("fcName").textContent = c.name;
-    document.getElementById("fcMeta").textContent = `#${c.customer_id}${c.address ? ' · ' + c.address : ''}`;
+    document.getElementById("fcMeta").textContent = `${c.customer_id ? '#' + c.customer_id : 'No ID yet'}${c.address ? ' · ' + c.address : ''}`;
+  updateProspectUI();
     renderCustomerList(filteredCustomers);
     loadFileView();
   }
