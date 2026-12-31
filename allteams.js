@@ -31,6 +31,7 @@
     ".at-over{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:2000;padding:16px;}" +
     ".at-box{background:#fff;color:#1f2937;border-radius:14px;padding:20px;width:100%;max-width:420px;max-height:90vh;overflow-y:auto;}" +
     ".at-box label{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:14px;cursor:pointer;}" +
+    ".at-find{width:100%;margin:0 0 12px;padding:10px 14px;border:1.5px solid var(--border);border-radius:20px;font-family:inherit;font-size:14px;}" +
     ".at-people{margin-left:24px;max-height:200px;overflow-y:auto;}";
   document.head.appendChild(style);
 
@@ -197,19 +198,58 @@
         + (isAdmin && chat.detail ? "<br><small>" + esc(chat.detail) + "</small>" : "") + "</div>";
       return;
     }
-    var shown = chat.list.filter(function (m) {
-      return !query || [m].concat(m.replies).some(function (x) {
-        return has([x.from, x.subject, x.text].concat(x.attachments.map(function (a) { return a.name; })).join(" "));
-      });
-    });
-    var html = shown.map(function (m) {
-      return '<div class="at-msg">' + bubble(m) + m.replies.map(function (r) { return '<div class="at-reply">' + bubble(r) + "</div>"; }).join("") + "</div>";
-    }).join("");
+    var html = chat.list.filter(function (m) { return matches(m, query); }).map(thread).join("");
     if (!html) html = '<div class="at-note">' + (query ? "Nothing loaded so far matches that." : "No messages here.") + "</div>";
     if (chat.next) html += chat.busy ? '<div class="at-note">Loading older messages…</div>'
       : '<div class="at-note">' + (query ? "Older messages are not searched until loaded.<br>" : "")
         + '<button class="at-btn" data-older="one">Load older</button> <button class="at-btn" data-older="all">Load all</button></div>';
     body.innerHTML = html;
+  }
+
+  // The same chat view for a customer's channel on their profile (teams.js).
+  window.NageoTeamsChat = async function (el, teamId, channelId) {
+    el.innerHTML = '<input type="text" class="at-find" autocomplete="off" placeholder="Search the messages loaded below…"><div></div>';
+    var find = el.firstChild, out = el.lastChild;
+    var list = [], next = null, busy = false, words = "";
+    function note(text) { out.innerHTML = '<div class="at-note">' + text + "</div>"; }
+    async function page() {
+      var data = await call({ action: "messages", team_id: teamId, channel_id: channelId, next: next || undefined });
+      if (data.needs_permission) throw new Error("Microsoft has not let NAGeo Files read this chat.");
+      list = list.concat(data.messages || []);
+      next = data.next;
+    }
+    function draw() {
+      var html = list.filter(function (m) { return matches(m, words); }).map(thread).join("");
+      if (!html) html = '<div class="at-note">' + (words ? "Nothing loaded so far matches that." : "No messages here.") + "</div>";
+      if (next) html += busy ? '<div class="at-note">Loading older messages…</div>'
+        : '<div class="at-note">' + (words ? "Older messages are not searched until loaded.<br>" : "")
+          + '<button class="at-btn" data-more="one">Load older</button> <button class="at-btn" data-more="all">Load all</button></div>';
+      out.innerHTML = html;
+    }
+    find.addEventListener("input", function () { words = find.value.trim().toLowerCase(); draw(); });
+    out.addEventListener("click", async function (e) {
+      var b = e.target.closest("[data-more]");
+      if (!b || busy) return;
+      busy = true;
+      draw();
+      try {
+        do { await page(); draw(); } while (b.dataset.more === "all" && next && el.isConnected);
+      } catch (err) { toast("❌ " + err.message, "err"); }
+      busy = false;
+      draw();
+    });
+    note("Loading the chat from Microsoft Teams…");
+    try { await page(); draw(); }
+    catch (e) { note("❌ Could not load the chat.<br><small>" + esc(e.message) + "</small>"); }
+  };
+
+  function matches(m, words) {
+    return !words || [m].concat(m.replies).some(function (x) {
+      return [x.from, x.subject, x.text].concat(x.attachments.map(function (a) { return a.name; })).join(" ").toLowerCase().indexOf(words) !== -1;
+    });
+  }
+  function thread(m) {
+    return '<div class="at-msg">' + bubble(m) + m.replies.map(function (r) { return '<div class="at-reply">' + bubble(r) + "</div>"; }).join("") + "</div>";
   }
 
   var LABEL = { admins: "🔒 Only admins", files: "✅ Everyone with Files", people: "👤 Selected people" };
