@@ -625,7 +625,7 @@ function renderFileView(folders, files) {
         const clickHandler = (selectMode && !isSys)
           ? `toggleItemSelect('file', ${dataAttr})`
           : `previewFile(${dataAttr})`;
-        const dragAttrs = selectMode ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`;
+        const dragAttrs = (selectMode || isSys) ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`;
         html += `
           <div class="file-card${selected ? ' card-selected' : ''}${isSys ? ' folder-card-system' : ''}" ${dragAttrs} onclick="${clickHandler}">
             ${(selectMode && !isSys) ? `<div class="card-checkbox${selected ? ' checked' : ''}"></div>` : ''}
@@ -641,7 +641,6 @@ function renderFileView(folders, files) {
   }
   el.innerHTML = html;
   rewireDrop();
-  primeDragLinks(files);
 }
 // Renders the thread-folder list for a customer's 📧 Emails overview page as
 // horizontal rows rather than the small square grid regular folders use —
@@ -730,7 +729,7 @@ function renderEmailFileList(files) {
     var subjectText = bestFileSubject(f);
     var senderText = shortSenderName(f.sender);
     html += `
-      <div class="thread-row${selected ? ' card-selected' : ''}" ${selectMode ? '' : `draggable="true" ondragstart="handleDragStart(event,'file',${dataAttr})" ondragend="handleDragEnd(event)"`} onclick="${clickHandler}">
+      <div class="thread-row${selected ? ' card-selected' : ''}" onclick="${clickHandler}">
         ${selectMode ? `<div class="card-checkbox${selected ? ' checked' : ''}"></div>` : `<div class="thread-row-icon">✉️</div>`}
         <div class="thread-row-main">
           <div class="thread-row-top">
@@ -887,28 +886,13 @@ function renderBreadcrumb() {
   el.innerHTML = html;
 }
 // ── DRAG & DROP MOVE ──
-// Gets the web address of each listed file ready, so it can be dragged out.
-async function primeDragLinks(files) {
-  if (!NageoDrag.supported) return;
-  const paths = (files || []).map(f => f.storage_path).filter(p => p && !NageoDrag.get(p));
-  for (let i = 0; i < paths.length; i += 200) {
-    const { data } = await sb.storage.from(STORAGE_BUCKET).createSignedUrls(paths.slice(i, i + 200), 3600);
-    (data || []).forEach(d => { if (d.signedUrl) NageoDrag.set(d.path, d.signedUrl); });
-  }
-}
 function handleDragStart(evt, type, data) {
   if (selectMode) { evt.preventDefault(); return; }
   if (type === "folder" && data.is_system) { evt.preventDefault(); return; } // the Emails folder can't be dragged
-  // Saved emails can be copied out, but never moved.
-  const movable = !(type === "file" && (data.gmail_message_id || currentFolderIsSystem));
-  const url = type === "file" && NageoDrag.supported ? NageoDrag.get(data.storage_path) : null;
-  if (type === "file" && !NageoDrag.supported && (!movable || !NageoDrag.told)) { NageoDrag.told = true; toast(NageoDrag.noSupport, "err"); }
-  if (!movable && !NageoDrag.supported) { evt.preventDefault(); return; }
-  if (!movable && !url) { evt.preventDefault(); primeDragLinks([data]); toast("Getting that file ready. Try the drag again."); return; }
-  dragData = movable ? { type, id: data.id, name: data.name } : null;
-  evt.dataTransfer.effectAllowed = url ? (movable ? "copyMove" : "copy") : "move";
-  if (url) NageoDrag.attach(evt, data.name, data.mime_type, url);
-  else evt.dataTransfer.setData("text/plain", String(data.id)); // Firefox requires data to be set to allow the drag
+  if (type === "file" && data.gmail_message_id) { evt.preventDefault(); return; } // saved emails can't be moved
+  dragData = { type, id: data.id, name: data.name };
+  evt.dataTransfer.effectAllowed = "move";
+  evt.dataTransfer.setData("text/plain", String(data.id)); // Firefox requires data to be set to allow the drag
   evt.currentTarget.classList.add("dragging");
 }
 function handleDragEnd(evt) {

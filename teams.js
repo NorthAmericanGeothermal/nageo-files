@@ -18,7 +18,6 @@
   "use strict";
 
   var TEAMS_URL = SUPABASE_URL + "/functions/v1/nageo-files-teams";
-  var TEAMS_LINK_URL = TEAMS_URL + "-link"; // temporary addresses for dragging files out
 
   // teamsView = null when browsing normally; otherwise:
   //   all     — every channel found for this customer (each has .status:
@@ -111,8 +110,8 @@
   };
 
   // ── Talking to the edge function ──
-  async function teamsCall(payload, asBlob, url) {
-    var res = await fetch(url || TEAMS_URL, {
+  async function teamsCall(payload, asBlob) {
+    var res = await fetch(TEAMS_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json", "Authorization": "Bearer " + SUPABASE_KEY, "apikey": SUPABASE_KEY },
       body: JSON.stringify(Object.assign({ code: regCode }, payload)),
@@ -492,7 +491,7 @@
     if (files.length) {
       html += '<div class="section-label">📄 Files</div><div class="file-grid">';
       files.forEach(function (x) {
-        html += '<div class="file-card" draggable="true" onmouseenter="teamsReady(' + x.i + ')" ondragstart="teamsDrag(event,' + x.i + ')" onclick="teamsPreview(' + x.i + ')">'
+        html += '<div class="file-card" onclick="teamsPreview(' + x.i + ')">'
           + '<div class="card-icon">' + fileIcon(x.it.name) + '</div>'
           + '<div class="card-name">' + esc(x.it.name) + '</div>'
           + '<div class="card-meta">' + formatSize(x.it.size) + '</div>'
@@ -507,33 +506,6 @@
   function currentTeamsParent() {
     return teamsView.trail[teamsView.trail.length - 1];
   }
-
-  // Drag a Teams file out: fetch its temporary web address when the mouse
-  // is over it, so it is ready by the time the drag starts.
-  var asked = {};
-  window.teamsReady = async function (idx) {
-    var it = teamsItems[idx];
-    if (!NageoDrag.supported || !it || asked[it.id] || NageoDrag.get("teams:" + it.id)) return;
-    asked[it.id] = true;
-    try {
-      var cur = currentTeamsParent();
-      var res = await teamsCall({ channel_id: cur.channel_id, drive_id: cur.drive_id, item_id: it.id }, false, TEAMS_LINK_URL);
-      if (res.url) NageoDrag.set("teams:" + it.id, res.url, 30 * 60 * 1000);
-    } catch (e) { console.warn("Teams drag link:", e.message); }
-    asked[it.id] = false;
-  };
-  window.teamsDrag = function (evt, idx) {
-    var it = teamsItems[idx];
-    if (!NageoDrag.supported) { evt.preventDefault(); toast(NageoDrag.noSupport, "err"); return; }
-    var url = it && NageoDrag.get("teams:" + it.id);
-    if (!url) {
-      evt.preventDefault(); window.teamsReady(idx);
-      toast("Getting that file ready. Try the drag again.");
-      return;
-    }
-    evt.dataTransfer.effectAllowed = "copy";
-    NageoDrag.attach(evt, it.name, it.mime, url);
-  };
 
   window.teamsPreview = async function (idx) {
     var it = teamsItems[idx];

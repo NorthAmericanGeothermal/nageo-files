@@ -221,24 +221,8 @@
     }
   }).observe(modal, { attributes: true, attributeFilter: ["class"] });
 
-  // ── Drag a file out of the site (Chrome / Edge) ──
-  // The browser needs the file's web address at the instant the drag starts,
-  // so addresses are fetched ahead of time.
-  var links = {}; // key -> { url, at }
-  var FRESH = 50 * 60 * 1000;
-  var drag = {
-    internal: false,
-    // Only Chrome and Edge can hand a dragged file to another window or the desktop.
-    supported: !!window.chrome,
-    noSupport: "Safari can't drag files out of a website. Open NAGeo Files in Chrome to do that.",
-    get: function (key) { var l = links[key]; return l && Date.now() - l.at < l.life ? l.url : null; },
-    set: function (key, url, life) { links[key] = { url: url, at: Date.now(), life: life || FRESH }; },
-    attach: function (evt, name, mime, url) {
-      var safe = String(name).replace(/[:\r\n\/\\]+/g, "-");
-      evt.dataTransfer.setData("DownloadURL", (mime || "application/octet-stream") + ":" + safe + ":" + url);
-    }
-  };
-  // A drop back onto this page must not upload a second copy of the file.
+  // A drop of the page's own content back onto it must not upload a copy.
+  var drag = { internal: false };
   document.addEventListener("dragstart", function () { drag.internal = true; }, true);
   document.addEventListener("mousemove", function () { drag.internal = false; }, true);
 

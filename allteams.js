@@ -369,7 +369,7 @@
           rows.push({ label: it.name, ref: it.ref });
           folders.push(card(rows.length - 1, "📁", it.name, it.child_count != null ? it.child_count + " item" + (it.child_count === 1 ? "" : "s") : ""));
         } else {
-          files += '<div class="file-card" draggable="true" data-file="' + i + '"><div class="card-icon">' + fileIcon(it.name)
+          files += '<div class="file-card" data-file="' + i + '"><div class="card-icon">' + fileIcon(it.name)
             + '</div><div class="card-name">' + esc(it.name) + '</div><div class="card-meta">' + formatSize(it.size)
             + '</div><button class="card-menu" title="Download">⬇️</button></div>';
         }
@@ -419,30 +419,5 @@
     }
     trail.push(r);
     load();
-  });
-
-  // Drag out (Chrome/Edge): the temporary address is fetched on hover so it
-  // is ready by the time the drag starts.
-  var asked = {};
-  async function ready(it) {
-    var key = "at:" + it.ref;
-    if (!NageoDrag.supported || asked[key] || NageoDrag.get(key)) return;
-    asked[key] = true;
-    try { NageoDrag.set(key, (await call({ action: "link", ref: it.ref })).url, 30 * 60 * 1000); }
-    catch (e) { console.warn("Teams drag link:", e.message); }
-    asked[key] = false;
-  }
-  body.addEventListener("mouseover", function (e) {
-    var file = e.target.closest("[data-file]");
-    if (file) ready(items[Number(file.dataset.file)]);
-  });
-  body.addEventListener("dragstart", function (e) {
-    var file = e.target.closest("[data-file]");
-    if (!file) return;
-    if (!NageoDrag.supported) { e.preventDefault(); toast(NageoDrag.noSupport, "err"); return; }
-    var it = items[Number(file.dataset.file)], url = NageoDrag.get("at:" + it.ref);
-    if (!url) { e.preventDefault(); ready(it); toast("Getting that file ready. Try the drag again."); return; }
-    e.dataTransfer.effectAllowed = "copy";
-    NageoDrag.attach(e, it.name, it.mime, url);
   });
 })();
